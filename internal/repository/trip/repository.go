@@ -35,7 +35,7 @@ func (r *Repository) GetByID(ctx context.Context, id uuid.UUID) (tripdomain.Trip
 	query, args, err := sq.Select(
 		"id", "user_id", "driver_id", "start_longitude",
 		"end_longitude", "start_latitude", "end_latitude", "price",
-		"status", "started_at", "created_at", "updated_at", "finished_at",
+		"status", "started_at", "created_at", "updated_at", "finished_at", "last_position_at",
 	).From("trips").
 		Where(sq.Eq{"id": id}).
 		PlaceholderFormat(sq.Dollar).ToSql()
@@ -56,7 +56,7 @@ func (r *Repository) GetForUpdate(ctx context.Context, id uuid.UUID) (tripdomain
 	query, args, err := sq.Select(
 		"id", "user_id", "driver_id", "start_longitude",
 		"end_longitude", "start_latitude", "end_latitude", "price",
-		"status", "started_at", "created_at", "updated_at", "finished_at",
+		"status", "started_at", "created_at", "updated_at", "finished_at", "last_position_at",
 	).From("trips").
 		Where(sq.Eq{"id": id}).
 		Suffix("FOR UPDATE").
@@ -87,6 +87,7 @@ func scanTrip(row pgx.Row) (tripdomain.Trip, error) {
 		&result.CreatedAt,
 		&result.UpdatedAt,
 		&result.FinishedAt,
+		&result.LastPositionAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tripdomain.Trip{}, tripdomain.ErrTripNotFound
@@ -99,6 +100,10 @@ func scanTrip(row pgx.Row) (tripdomain.Trip, error) {
 	if result.FinishedAt != nil {
 		finishedAt := result.FinishedAt.UTC()
 		result.FinishedAt = &finishedAt
+	}
+	if result.LastPositionAt != nil {
+		lastPositionAt := result.LastPositionAt.UTC()
+		result.LastPositionAt = &lastPositionAt
 	}
 	return result, nil
 }
