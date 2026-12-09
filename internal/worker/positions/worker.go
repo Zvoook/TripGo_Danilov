@@ -35,7 +35,7 @@ func (p *workerPool) process(ctx context.Context, task *job) {
 	requestCtx, cancel := context.WithTimeout(ctx, p.requestTimeout)
 	defer cancel()
 
-	requestCtx, pushSpan := p.telemetry.tracer.Start(requestCtx, "Push Service POST /api/v1/push", trace.WithSpanKind(trace.SpanKindClient))
+	requestCtx, pushSpan := p.telemetry.tracer.Start(requestCtx, "request position")
 	defer pushSpan.End()
 	start := time.Now()
 	result := "cancelled"

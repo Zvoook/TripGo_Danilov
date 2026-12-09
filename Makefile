@@ -20,6 +20,7 @@ test-integration:
 
 generate:
 	@mkdir -p internal/generated
+	go generate ./...
 	go tool oapi-codegen -generate types,chi-server -package api \
 	  -include-operation-ids createTrip,getTrip,finishTrip,health,ready,createTripPosition,listTripPositions \
 	  -o internal/generated/api.gen.go \
