@@ -1,0 +1,23 @@
+Проверка 23.11.2026 на отдельном PostgreSQL 17.
+40000 активных поездок: 200 устаревших и 39800 свежих.
+Курсор взят из последней строки первой порции размером 100.
+Тест TestStaleContinuationUsesIndex создаёт и удаляет собственную схему.
+
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id, driver_id, COALESCE(last_position_at, started_at)
+FROM trips
+WHERE status = 'active'
+  AND COALESCE(last_position_at, started_at) < now() - interval '60 seconds'
+  AND (COALESCE(last_position_at, started_at), id) >
+      ('2026-11-22 13:34:45.680144+00'::timestamptz,
+       '7a91ad6d-9e52-4726-919f-769e733b3ea9'::uuid)
+ORDER BY COALESCE(last_position_at, started_at), id
+LIMIT 100;
+
+Limit  (cost=0.42..36.57 rows=100 width=40) (actual time=0.014..0.079 rows=100 loops=1)
+  Buffers: shared hit=76
+  ->  Index Scan using trips_active_position_age_idx on trips  (cost=0.42..1606.86 rows=4444 width=40) (actual time=0.013..0.072 rows=100 loops=1)
+        Index Cond: ((COALESCE(last_position_at, started_at) < (now() - '00:01:00'::interval)) AND (ROW(COALESCE(last_position_at, started_at), id) > ROW('2026-11-22 13:34:45.680144+00'::timestamp with time zone, '7a91ad6d-9e52-4726-919f-769e733b3ea9'::uuid)))
+        Buffers: shared hit=76
+Planning Time: 0.079 ms
+Execution Time: 0.111 ms

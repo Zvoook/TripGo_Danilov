@@ -14,6 +14,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/Zvoook/TripGo_Danilov/internal/config"
+	"github.com/Zvoook/TripGo_Danilov/internal/gateway/push"
 	generated "github.com/Zvoook/TripGo_Danilov/internal/generated"
 	httptransport "github.com/Zvoook/TripGo_Danilov/internal/http"
 	"github.com/Zvoook/TripGo_Danilov/internal/http/domainerror"
@@ -21,19 +22,31 @@ import (
 	httpcreate "github.com/Zvoook/TripGo_Danilov/internal/http/trip/create"
 	httpfinish "github.com/Zvoook/TripGo_Danilov/internal/http/trip/finish"
 	httpget "github.com/Zvoook/TripGo_Danilov/internal/http/trip/get"
+	httplist "github.com/Zvoook/TripGo_Danilov/internal/http/trip/position/list"
+	httpsave "github.com/Zvoook/TripGo_Danilov/internal/http/trip/position/save"
 	"github.com/Zvoook/TripGo_Danilov/internal/infra/postgres"
 	"github.com/Zvoook/TripGo_Danilov/internal/infra/telemetry"
 	"github.com/Zvoook/TripGo_Danilov/internal/repository/trip"
 	create "github.com/Zvoook/TripGo_Danilov/internal/usecase/trip/create"
 	finish "github.com/Zvoook/TripGo_Danilov/internal/usecase/trip/finish"
 	get "github.com/Zvoook/TripGo_Danilov/internal/usecase/trip/get"
+	list "github.com/Zvoook/TripGo_Danilov/internal/usecase/trip/position/list"
+	save "github.com/Zvoook/TripGo_Danilov/internal/usecase/trip/position/save"
+	"github.com/Zvoook/TripGo_Danilov/internal/worker/positions"
 )
 
 type App struct {
 	Logger            *slog.Logger
 	Server            *http.Server
 	pool              *pgxpool.Pool
+	positionService   *positions.Service
+	pushClient        *push.Client
 	shutdownTelemetry func(context.Context) error
+}
+
+// NewStartupLogger нужен для ошибок, которые могут произойти до сборки App.
+func NewStartupLogger() *slog.Logger {
+	return telemetry.NewLogger("info", os.Stdout)
 }
 
 func (a *App) ShutdownTelemetry(ctx context.Context) error {
@@ -102,13 +115,63 @@ func newApp(
 
 	transactions := postgres.NewTxManager(pool, cfg.DatabaseQueryTimeout, logger)
 
-	createUC := create.New(repository, transactions, cfg.OperationTimeout)
 	getUC := get.New(repository, cfg.OperationTimeout)
+	createUC := create.New(repository, transactions, cfg.OperationTimeout)
 	finishUC := finish.New(repository, transactions, cfg.OperationTimeout)
+	saveUC := save.New(repository, transactions, cfg.OperationTimeout)
+	listUC := list.New(repository, cfg.OperationTimeout)
 
 	getHandler := httpget.NewHandler(getUC)
-	createHandler := httpcreate.NewHandler(observedCreate{run: createUC.Create, event: created})
-	finishHandler := httpfinish.NewHandler(observedFinish{run: finishUC.Finish, event: completed})
+	createHandler := httpcreate.NewHandler(
+		observedCreate{
+			run:   createUC.Create,
+			event: created,
+		},
+	)
+	finishHandler := httpfinish.NewHandler(
+		observedFinish{
+			run:   finishUC.Finish,
+			event: completed,
+		},
+	)
+
+	pushClient := push.New(
+		cfg.PushHTTPURL,
+		cfg.PushRequestTimeout,
+	)
+	saved, err := meter.Int64Counter("tripgo.positions.saved")
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	positionService, err := positions.Start(
+		context.WithoutCancel(ctx),
+		positions.Settings{
+			CheckInterval:  cfg.PositionCheckInterval,
+			StaleAfter:     cfg.PositionStaleAfter,
+			RequestTimeout: cfg.PushRequestTimeout,
+			Workers:        int(cfg.PositionWorkers),
+			QueueSize:      int(cfg.PositionQueueSize),
+			ScanBatchSize:  int(cfg.PositionScanBatchSize),
+		},
+		repository,
+		pushClient,
+		logger,
+		meter,
+		provider.Tracer("trip-service"),
+	)
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("start position workers: %w", err)
+	}
+	saveHandler := httpsave.NewHandler(
+		observedSave{
+			run:    saveUC.Save,
+			cancel: positionService.Cancel,
+			saved:  saved,
+		},
+	)
+	listHandler := httplist.NewHandler(listUC)
 
 	handler := httptransport.NewHandler(
 		pool,
@@ -116,6 +179,8 @@ func newApp(
 		getHandler,
 		createHandler,
 		finishHandler,
+		saveHandler,
+		listHandler,
 	)
 
 	router.Use(middleware.Recover(logger))
@@ -143,8 +208,15 @@ func newApp(
 		Logger:            logger,
 		Server:            server,
 		pool:              pool,
+		positionService:   positionService,
+		pushClient:        pushClient,
 		shutdownTelemetry: shutdown,
 	}, nil
+}
+
+func (a *App) ShutdownPositions(ctx context.Context) error {
+	defer a.pushClient.CloseIdleConnections()
+	return a.positionService.Shutdown(ctx)
 }
 
 func (a *App) CloseConnection() {

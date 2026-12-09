@@ -11,12 +11,11 @@ import (
 
 	config "github.com/Zvoook/TripGo_Danilov/internal/config"
 	"github.com/Zvoook/TripGo_Danilov/internal/container"
-	"github.com/Zvoook/TripGo_Danilov/internal/infra/telemetry"
 )
 
 func main() {
 	if err := run(); err != nil {
-		telemetry.NewLogger("info", os.Stdout).Error("service failed", "error", err)
+		container.NewStartupLogger().Error("service failed", "error", err)
 		os.Exit(1)
 	}
 }
@@ -59,6 +58,7 @@ func run() error {
 	if shutdownErr != nil {
 		shutdownErr = errors.Join(shutdownErr, app.CloseServer())
 	}
+	shutdownErr = errors.Join(shutdownErr, app.ShutdownPositions(shutdownCtx))
 	if err := app.ShutdownTelemetry(shutdownCtx); err != nil {
 		app.Logger.ErrorContext(shutdownCtx, "shutdown telemetry failed", "error", err)
 	}
