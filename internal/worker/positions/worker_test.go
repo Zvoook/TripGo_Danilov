@@ -25,10 +25,10 @@ func TestWorkerSkipsCancelledTrip(t *testing.T) {
 		DriverID: uuid.New(),
 	}
 
-	if got := q.enqueue(cancelledTrip, trace.SpanContext{}); got != queued {
+	if got, _ := q.enqueue(cancelledTrip, trace.SpanContext{}); got != queued {
 		t.Fatalf("enqueue cancelled trip = %q, want %q", got, queued)
 	}
-	if got := q.enqueue(waitingTrip, trace.SpanContext{}); got != queued {
+	if got, _ := q.enqueue(waitingTrip, trace.SpanContext{}); got != queued {
 		t.Fatalf("enqueue waiting trip = %q, want %q", got, queued)
 	}
 
@@ -48,7 +48,7 @@ func TestWorkerSkipsCancelledTrip(t *testing.T) {
 		requestTimeout: time.Second,
 	}
 
-	close(q.jobs)
+	q.close()
 	pool.run(t.Context(), 1)
 }
 
@@ -56,18 +56,20 @@ func TestWorkerContinuesAfterPushError(t *testing.T) {
 	q := newQueue(2)
 
 	firstTrip := tripdomain.StaleTrip{
-		ID:       uuid.New(),
-		DriverID: uuid.New(),
+		ID:             uuid.New(),
+		DriverID:       uuid.New(),
+		LastActivityAt: time.Unix(1, 0),
 	}
 	secondTrip := tripdomain.StaleTrip{
-		ID:       uuid.New(),
-		DriverID: uuid.New(),
+		ID:             uuid.New(),
+		DriverID:       uuid.New(),
+		LastActivityAt: time.Unix(2, 0),
 	}
 
-	if got := q.enqueue(firstTrip, trace.SpanContext{}); got != queued {
+	if got, _ := q.enqueue(firstTrip, trace.SpanContext{}); got != queued {
 		t.Fatalf("enqueue cancelled trip = %q, want %q", got, queued)
 	}
-	if got := q.enqueue(secondTrip, trace.SpanContext{}); got != queued {
+	if got, _ := q.enqueue(secondTrip, trace.SpanContext{}); got != queued {
 		t.Fatalf("enqueue waiting trip = %q, want %q", got, queued)
 	}
 
@@ -91,6 +93,6 @@ func TestWorkerContinuesAfterPushError(t *testing.T) {
 		requestTimeout: time.Second,
 	}
 
-	close(q.jobs)
+	q.close()
 	pool.run(t.Context(), 1)
 }

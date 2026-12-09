@@ -2,6 +2,7 @@ package positions
 
 import (
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/trace"
@@ -12,7 +13,7 @@ import (
 func TestTryEnqueueApprovesNewTrip(t *testing.T) {
 	q := newQueue(1)
 	trip := tripdomain.StaleTrip{ID: uuid.New()}
-	result := q.enqueue(trip, trace.SpanContext{})
+	result, _ := q.enqueue(trip, trace.SpanContext{})
 	if result != queued {
 		t.Fatalf("enqueue = %q, want %q", result, queued)
 	}
@@ -20,15 +21,15 @@ func TestTryEnqueueApprovesNewTrip(t *testing.T) {
 
 func TestTryEnqueueDropsWhenFull(t *testing.T) {
 	q := newQueue(1)
-	trip1 := tripdomain.StaleTrip{ID: uuid.New()}
-	trip2 := tripdomain.StaleTrip{ID: uuid.New()}
+	trip1 := tripdomain.StaleTrip{ID: uuid.New(), LastActivityAt: time.Unix(1, 0)}
+	trip2 := tripdomain.StaleTrip{ID: uuid.New(), LastActivityAt: time.Unix(2, 0)}
 
-	firstResult := q.enqueue(trip1, trace.SpanContext{})
+	firstResult, _ := q.enqueue(trip1, trace.SpanContext{})
 	if firstResult != queued {
 		t.Fatalf("first enqueue = %q, want %q", firstResult, queued)
 	}
 
-	secondResult := q.enqueue(trip2, trace.SpanContext{})
+	secondResult, _ := q.enqueue(trip2, trace.SpanContext{})
 	if secondResult != dropped {
 		t.Fatalf("second enqueue = %q, want %q", secondResult, dropped)
 	}
@@ -38,12 +39,12 @@ func TestTryEnqueueRejectsDuplicate(t *testing.T) {
 	q := newQueue(2)
 	trip := tripdomain.StaleTrip{ID: uuid.New()}
 
-	firstResult := q.enqueue(trip, trace.SpanContext{})
+	firstResult, _ := q.enqueue(trip, trace.SpanContext{})
 	if firstResult != queued {
 		t.Fatalf("first enqueue = %q, want %q", firstResult, queued)
 	}
 
-	secondResult := q.enqueue(trip, trace.SpanContext{})
+	secondResult, _ := q.enqueue(trip, trace.SpanContext{})
 	if secondResult != duplicate {
 		t.Fatalf("second enqueue = %q, want %q", secondResult, duplicate)
 	}

@@ -6,14 +6,18 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
+
+	tripdomain "github.com/Zvoook/TripGo_Danilov/internal/domain/trip"
 )
 
 type scanner struct {
 	repository staleRepository
 	queue      positionQueue
 	staleAfter time.Duration
+	batchSize  int
 	logger     *slog.Logger
 	telemetry  *instruments
 }
@@ -35,23 +39,39 @@ func (s *scanner) run(ctx context.Context, ticks ticker) {
 func (s *scanner) scanOnce(ctx context.Context) error {
 	ctx, span := s.telemetry.tracer.Start(ctx, "positions.scan")
 	defer span.End()
-	trips, err := s.repository.ListStale(ctx, s.staleAfter)
-	if err != nil {
-		return fmt.Errorf("scan stale trips: %w", err)
-	}
-
-	for _, trip := range trips {
-		if err := ctx.Err(); err != nil {
-			return err
+	var rowsRead int64
+	defer func() { s.telemetry.rowsRead.Record(ctx, rowsRead) }()
+	var after *tripdomain.StaleCursor
+	for {
+		trips, err := s.repository.ListStale(ctx, s.staleAfter, s.batchSize, after)
+		if err != nil {
+			return fmt.Errorf("scan stale trips: %w", err)
 		}
-		result := s.queue.enqueue(trip, span.SpanContext())
-		labels := metric.WithAttributes(attribute.String("result", string(result)))
-		s.telemetry.checks.Add(ctx, 1, labels)
-		if result == dropped {
-			s.telemetry.requests.Add(ctx, 1, labels)
-			s.logger.WarnContext(ctx, "position request dropped: queue full", "trip_id", trip.ID)
+		rowsRead += int64(len(trips))
+		for _, trip := range trips {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			result, evicted := s.queue.enqueue(trip, span.SpanContext())
+			s.telemetry.checks.Add(ctx, 1, metric.WithAttributes(attribute.String("result", string(result))))
+			if result == dropped {
+				s.recordDrop(ctx, trip.ID)
+				return nil
+			}
+			if evicted != nil {
+				s.telemetry.checks.Add(ctx, 1, metric.WithAttributes(attribute.String("result", string(dropped))))
+				s.recordDrop(ctx, evicted.trip.ID)
+				return nil
+			}
 		}
+		if len(trips) < s.batchSize {
+			return nil
+		}
+		last := trips[len(trips)-1]
+		after = &tripdomain.StaleCursor{LastActivityAt: last.LastActivityAt, ID: last.ID}
 	}
+}
 
-	return nil
+func (s *scanner) recordDrop(ctx context.Context, tripID uuid.UUID) {
+	s.logger.WarnContext(ctx, "position request dropped: queue full", "trip_id", tripID)
 }

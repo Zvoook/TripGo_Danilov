@@ -56,9 +56,12 @@ func TestStaleTripsAndPositionRollback(t *testing.T) {
 		return value.ID
 	}
 	stale := insert(now.Add(-5*time.Minute), tripdomain.StatusActive)
+	if needed, err := repo.NeedsPosition(ctx, stale, time.Minute); err != nil || !needed {
+		t.Fatalf("old trip needs position = %v, error = %v", needed, err)
+	}
 	fresh := insert(now, tripdomain.StatusActive)
 	completed := insert(now.Add(-5*time.Minute), tripdomain.StatusCompleted)
-	list, err := repo.ListStale(ctx, time.Minute)
+	list, err := repo.ListStale(ctx, time.Minute, 1000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,6 +87,9 @@ func TestStaleTripsAndPositionRollback(t *testing.T) {
 	}
 	if err := write(now, nil); err != nil {
 		t.Fatal(err)
+	}
+	if needed, err := repo.NeedsPosition(ctx, stale, time.Minute); err != nil || needed {
+		t.Fatalf("fresh trip needs position = %v, error = %v", needed, err)
 	}
 	older := now.Add(-time.Minute)
 	if err := write(older, nil); err != nil {

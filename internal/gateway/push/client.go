@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
@@ -16,6 +17,15 @@ import (
 type Client struct {
 	endpoint   string
 	httpClient *http.Client
+}
+
+// HTTPError позволяет различать ответы сервиса через errors.As.
+type HTTPError struct {
+	StatusCode int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("push service returned HTTP %d", e.StatusCode)
 }
 
 func (c *Client) CloseIdleConnections() {
@@ -62,9 +72,14 @@ func (c *Client) RequestPosition(ctx context.Context, driverID, tripID uuid.UUID
 		return fmt.Errorf("send position request: %w", err)
 	}
 	defer resp.Body.Close()
+	// Небольшой ответ дочитываем до EOF, чтобы Transport мог использовать соединение снова.
+	_, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024+1))
 
 	if resp.StatusCode != http.StatusAccepted {
-		return fmt.Errorf("push service returned HTTP %d", resp.StatusCode)
+		return &HTTPError{StatusCode: resp.StatusCode}
+	}
+	if readErr != nil {
+		return fmt.Errorf("read push response: %w", readErr)
 	}
 	return nil
 }

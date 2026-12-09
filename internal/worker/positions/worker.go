@@ -2,7 +2,9 @@ package positions
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -18,12 +20,11 @@ type workerPool struct {
 	logger         *slog.Logger
 	requestTimeout time.Duration
 	telemetry      *instruments
+	repository     positionChecker
+	staleAfter     time.Duration
 }
 
 func (p *workerPool) process(ctx context.Context, task *job) {
-	if !p.queue.start(task) {
-		return
-	}
 	defer p.queue.finish(task)
 
 	p.telemetry.active.Add(1)
@@ -37,31 +38,45 @@ func (p *workerPool) process(ctx context.Context, task *job) {
 	requestCtx, pushSpan := p.telemetry.tracer.Start(requestCtx, "Push Service POST /api/v1/push", trace.WithSpanKind(trace.SpanKindClient))
 	defer pushSpan.End()
 	start := time.Now()
-	err := p.push.RequestPosition(requestCtx, task.trip.DriverID, task.trip.ID)
-	result := "success"
-	if err != nil {
-		result = "error"
-		pushSpan.RecordError(err)
-		pushSpan.SetStatus(codes.Error, "push request failed")
-		span.SetStatus(codes.Error, "push request failed")
-		p.logger.WarnContext(requestCtx, "request trip position failed", "error", err)
+	result := "cancelled"
+	var err error
+	defer func() {
+		if failure := recover(); failure != nil {
+			err = fmt.Errorf("position task panic: %v", failure)
+			p.logger.ErrorContext(requestCtx, "panic in position task", "error", err, "stack", string(debug.Stack()))
+		}
+		if err != nil {
+			result = "error"
+			pushSpan.RecordError(err)
+			pushSpan.SetStatus(codes.Error, "position request failed")
+			span.SetStatus(codes.Error, "position request failed")
+			p.logger.WarnContext(requestCtx, "request trip position failed", "error", err)
+		}
+		labels := metric.WithAttributes(attribute.String("result", result))
+		p.telemetry.requests.Add(requestCtx, 1, labels)
+		p.telemetry.duration.Record(requestCtx, time.Since(start).Seconds(), labels)
+	}()
+	if p.repository != nil {
+		var needed bool
+		needed, err = p.repository.NeedsPosition(requestCtx, task.trip.ID, p.staleAfter)
+		if err != nil || !needed {
+			return
+		}
 	}
-	labels := metric.WithAttributes(attribute.String("result", result))
-	p.telemetry.requests.Add(requestCtx, 1, labels)
-	p.telemetry.duration.Record(requestCtx, time.Since(start).Seconds(), labels)
+	if requestCtx.Err() != nil || !p.queue.allowSend(task.trip.ID) {
+		return
+	}
+	err = p.push.RequestPosition(requestCtx, task.trip.DriverID, task.trip.ID)
+	result = "success"
 }
 
 func (p *workerPool) work(ctx context.Context) {
 	for {
-		select {
-		case <-ctx.Done():
+		task, ok := p.queue.take(ctx)
+		if !ok {
 			return
-		case task, ok := <-p.queue.jobs:
-			if !ok || ctx.Err() != nil {
-				return
-			}
-			p.process(ctx, task)
 		}
+		p.process(ctx, task)
 	}
 }
 

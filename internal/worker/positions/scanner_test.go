@@ -44,21 +44,20 @@ func TestScannerEnqueuesOnTickAndStops(t *testing.T) {
 	ticks := manualTicker{ticks: make(chan time.Time, 1), stopped: make(chan struct{})}
 	trip := tripdomain.StaleTrip{ID: uuid.New()}
 	repo := NewMockstaleRepository(gomock.NewController(t))
-	repo.EXPECT().ListStale(gomock.Any(), time.Minute).Return([]tripdomain.StaleTrip{trip}, nil)
-	s := scanner{repository: repo, queue: q, staleAfter: time.Minute, logger: slog.New(slog.DiscardHandler), telemetry: testInstruments(t)}
+	repo.EXPECT().ListStale(gomock.Any(), time.Minute, 100, nil).Return([]tripdomain.StaleTrip{trip}, nil)
+	s := scanner{repository: repo, queue: q, staleAfter: time.Minute, batchSize: 100, logger: slog.New(slog.DiscardHandler), telemetry: testInstruments(t)}
 	go s.run(ctx, ticks)
 	t.Cleanup(func() {
 		cancel()
 		<-ticks.stopped
 	})
 	ticks.ticks <- time.Now()
-	select {
-	case task := <-q.jobs:
-		if task.trip != trip {
-			t.Fatalf("queued trip = %v, want %v", task.trip, trip)
-		}
-	case <-ctx.Done():
+	task, ok := q.take(ctx)
+	if !ok {
 		t.Fatal("scanner did not enqueue the trip")
+	}
+	if task.trip != trip {
+		t.Fatalf("queued trip = %v, want %v", task.trip, trip)
 	}
 }
 
@@ -71,7 +70,7 @@ func TestShutdownDrainsQueueWithTwoWorkers(t *testing.T) {
 	started := make(chan struct{}, 3)
 	for range 3 {
 		trip := tripdomain.StaleTrip{ID: uuid.New(), DriverID: uuid.New()}
-		if q.enqueue(trip, trace.SpanContext{}) != queued {
+		if result, _ := q.enqueue(trip, trace.SpanContext{}); result != queued {
 			t.Fatal("could not seed queue")
 		}
 		push.EXPECT().RequestPosition(gomock.Any(), trip.DriverID, trip.ID).
@@ -101,7 +100,7 @@ func TestShutdownDrainsQueueWithTwoWorkers(t *testing.T) {
 	if err := s.Shutdown(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if len(started) != 1 || len(q.jobs) != 0 {
+	if len(started) != 1 || q.size() != 0 {
 		t.Fatal("shutdown did not drain the third task")
 	}
 }

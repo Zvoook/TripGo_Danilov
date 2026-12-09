@@ -11,7 +11,12 @@ import (
 )
 
 type staleRepository interface {
-	ListStale(ctx context.Context, staleAfter time.Duration) ([]tripdomain.StaleTrip, error)
+	positionChecker
+	ListStale(ctx context.Context, staleAfter time.Duration, limit int, after *tripdomain.StaleCursor) ([]tripdomain.StaleTrip, error)
+}
+
+type positionChecker interface {
+	NeedsPosition(context.Context, uuid.UUID, time.Duration) (bool, error)
 }
 
 //go:generate go tool mockgen -destination scanner_mock_test.go -package positions . staleRepository
@@ -25,7 +30,7 @@ const (
 )
 
 type positionQueue interface {
-	enqueue(trip tripdomain.StaleTrip, scan trace.SpanContext) enqueueResult
+	enqueue(trip tripdomain.StaleTrip, scan trace.SpanContext) (enqueueResult, *job)
 }
 
 //go:generate go tool mockgen -destination push_mock_test.go -package positions . pushGateway

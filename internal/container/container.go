@@ -152,6 +152,7 @@ func newApp(
 			RequestTimeout: cfg.PushRequestTimeout,
 			Workers:        int(cfg.PositionWorkers),
 			QueueSize:      int(cfg.PositionQueueSize),
+			ScanBatchSize:  int(cfg.PositionScanBatchSize),
 		},
 		repository,
 		pushClient,
