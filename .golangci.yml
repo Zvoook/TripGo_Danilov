@@ -82,6 +82,22 @@ linters:
               desc: HTTP uses the use cases
             - pkg: github.com/Zvoook/TripGo_Danilov/internal/infra
               desc: HTTP receives infrastructure through dependency injection
+        grpc:
+          files:
+            - "**/internal/grpc/**"
+          deny:
+            - pkg: github.com/Zvoook/TripGo_Danilov/internal/repository
+              desc: gRPC uses the use cases
+            - pkg: github.com/Zvoook/TripGo_Danilov/internal/infra
+              desc: gRPC receives infrastructure through dependency injection
+        consumer:
+          files:
+            - "**/internal/consumer/**"
+          deny:
+            - pkg: github.com/Zvoook/TripGo_Danilov/internal/repository
+              desc: consumer uses the use cases
+            - pkg: github.com/jackc/pgx
+              desc: consumer does not talk to the database directly
 
     # Запрещает обращения через идентификатор с подчёркиванием, поэтому пакеты
     # называем без snake_case: internal/adapter/http, а не internal/adapter/http_server.

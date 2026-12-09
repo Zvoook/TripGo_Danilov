@@ -16,14 +16,22 @@ test:
 	go test -race -cover ./...
 
 test-integration:
-	go test -race -tags=integration ./internal/repository/...
+	go test -race -tags=integration ./internal/repository/... ./internal/consumer/... ./internal/container/...
 
 generate:
 	@mkdir -p internal/generated
+	go generate ./...
 	go tool oapi-codegen -generate types,chi-server -package api \
 	  -include-operation-ids createTrip,getTrip,finishTrip,health,ready,createTripPosition,listTripPositions \
 	  -o internal/generated/api.gen.go \
 	  contracts/openapi/trip-service.openapi.yaml
+	go install tool
+	PATH="$$(go env GOPATH)/bin:$$PATH" protoc \
+	  --go_out=internal/generated --go_opt=paths=source_relative \
+	  --go-grpc_out=internal/generated --go-grpc_opt=paths=source_relative \
+	  -I contracts/proto \
+	  contracts/proto/trip/v1/trip_service.proto \
+	  contracts/proto/push/v1/push.proto
 
 migrate:
 	go tool goose -dir migrations postgres "$(DATABASE_URL)" up

@@ -4,6 +4,7 @@
 
 # Сборка
 bin/
+.tools/
 
 .DS_Store
 .vscode/

@@ -28,8 +28,15 @@ type Config struct {
 	PositionWorkers         int32
 	PositionQueueSize       int32
 	PositionScanBatchSize   int32
-	PushHTTPURL             string
+	PushGRPCAddr            string
 	PushRequestTimeout      time.Duration
+	GRPCAddr                string
+	BrokerBrokers           []string
+	BrokerTimeout           time.Duration
+	TripEventsTopic         string
+	TripCommandsTopic       string
+	TripCommandsDLQTopic    string
+	ConsumerGroup           string
 }
 
 func LoadInt32(name string, fallback int32) (int32, error) {
@@ -193,16 +200,56 @@ func Load() (Config, error) {
 		return Config{}, fmt.Errorf("POSITION_WORKERS and POSITION_QUEUE_SIZE must be positive")
 	}
 
-	cfg.PushHTTPURL = strings.TrimSpace(os.Getenv("PUSH_HTTP_URL"))
-	if cfg.PushHTTPURL == "" {
-		return Config{}, fmt.Errorf("PUSH_HTTP_URL is required")
-	}
-
-	push_request_timeout, err := LoadTime("PUSH_REQUEST_TIMEOUT", 1*time.Second)
-	if err != nil {
+	if err := loadGRPCAndBroker(&cfg); err != nil {
 		return Config{}, err
 	}
-	cfg.PushRequestTimeout = push_request_timeout
-
 	return cfg, nil
+}
+
+func loadGRPCAndBroker(cfg *Config) error {
+	cfg.PushGRPCAddr = strings.TrimSpace(os.Getenv("PUSH_GRPC_ADDR"))
+	if cfg.PushGRPCAddr == "" {
+		return fmt.Errorf("PUSH_GRPC_ADDR is required")
+	}
+	pushRequestTimeout, err := LoadTime("PUSH_REQUEST_TIMEOUT", time.Second)
+	if err != nil {
+		return err
+	}
+	cfg.PushRequestTimeout = pushRequestTimeout
+
+	cfg.GRPCAddr = strings.TrimSpace(os.Getenv("GRPC_ADDR"))
+	if cfg.GRPCAddr == "" {
+		cfg.GRPCAddr = ":9091"
+	}
+
+	brokers := strings.TrimSpace(os.Getenv("BROKER_BROKERS"))
+	if brokers == "" {
+		return fmt.Errorf("BROKER_BROKERS is required")
+	}
+	for _, broker := range strings.Split(brokers, ",") {
+		broker = strings.TrimSpace(broker)
+		if broker == "" {
+			return fmt.Errorf("BROKER_BROKERS contains an empty address")
+		}
+		cfg.BrokerBrokers = append(cfg.BrokerBrokers, broker)
+	}
+
+	brokerTimeout, err := LoadTime("BROKER_TIMEOUT", 5*time.Second)
+	if err != nil {
+		return err
+	}
+	cfg.BrokerTimeout = brokerTimeout
+	cfg.TripEventsTopic = envOr("TRIP_EVENTS_TOPIC", "trip.events.v1")
+	cfg.TripCommandsTopic = envOr("TRIP_COMMANDS_TOPIC", "trip.commands.v1")
+	cfg.TripCommandsDLQTopic = envOr("TRIP_COMMANDS_DLQ_TOPIC", "trip.commands.v1.dlq")
+	cfg.ConsumerGroup = envOr("CONSUMER_GROUP", "trip-service")
+	return nil
+}
+
+func envOr(name, fallback string) string {
+	value := strings.TrimSpace(os.Getenv(name))
+	if value == "" {
+		return fallback
+	}
+	return value
 }
