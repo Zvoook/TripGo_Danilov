@@ -13,6 +13,11 @@ import (
 	"github.com/Zvoook/TripGo_Danilov/internal/usecase/trip/command"
 )
 
+const (
+	latitudeField  = "latitude"
+	longitudeField = "longitude"
+)
+
 func TestHandleCommandResults(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -38,7 +43,7 @@ func TestHandleCommandResults(t *testing.T) {
 }
 
 func TestHandleRejectsMissingAndNullFields(t *testing.T) {
-	for _, field := range []string{"price", "start_point", "end_point", "latitude", "longitude", "issued_at"} {
+	for _, field := range []string{"price", "start_point", "end_point", latitudeField, longitudeField, "issued_at"} {
 		for _, null := range []bool{false, true} {
 			t.Run(field+map[bool]string{false: " missing", true: " null"}[null], func(t *testing.T) {
 				var body map[string]any
@@ -46,7 +51,7 @@ func TestHandleRejectsMissingAndNullFields(t *testing.T) {
 					t.Fatal(err)
 				}
 				fields := body
-				if field == "latitude" || field == "longitude" {
+				if field == latitudeField || field == longitudeField {
 					fields = body["start_point"].(map[string]any)
 				}
 				if null {
@@ -80,8 +85,8 @@ func commandPayload(t *testing.T, id uuid.UUID, price int64) []byte {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
 		"command_id": id.String(), "user_id": uuid.NewString(), "driver_id": uuid.NewString(),
-		"start_point": map[string]float64{"latitude": 0, "longitude": 0},
-		"end_point":   map[string]float64{"latitude": 1, "longitude": 2},
+		"start_point": map[string]float64{latitudeField: 0, longitudeField: 0},
+		"end_point":   map[string]float64{latitudeField: 1, longitudeField: 2},
 		"price":       price, "issued_at": "2026-08-24T12:00:00Z", "note": "ignored",
 	})
 	if err != nil {

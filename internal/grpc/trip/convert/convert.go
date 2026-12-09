@@ -10,6 +10,8 @@ import (
 	tripv1 "github.com/Zvoook/TripGo_Danilov/internal/generated/trip/v1"
 )
 
+const requiredMessage = "must not be empty"
+
 func ToGRPCTrip(trip tripdomain.Trip) *tripv1.Trip {
 	return &tripv1.Trip{
 		Id:             trip.ID.String(),
@@ -27,7 +29,7 @@ func ToGRPCTrip(trip tripdomain.Trip) *tripv1.Trip {
 
 func ToDomainTrip(message *tripv1.Trip) (tripdomain.Trip, error) {
 	if message == nil {
-		return tripdomain.Trip{}, tripdomain.ValidationError{Field: "trip", Message: "must not be empty"}
+		return tripdomain.Trip{}, tripdomain.ValidationError{Field: "trip", Message: requiredMessage}
 	}
 	id, err := parseID("id", message.GetId())
 	if err != nil {
@@ -67,7 +69,7 @@ func ToDomainTrip(message *tripv1.Trip) (tripdomain.Trip, error) {
 
 func CreateInput(request *tripv1.CreateTripRequest) (tripdomain.CreateInput, error) {
 	if request == nil {
-		return tripdomain.CreateInput{}, tripdomain.ValidationError{Field: "request", Message: "must not be empty"}
+		return tripdomain.CreateInput{}, tripdomain.ValidationError{Field: "request", Message: requiredMessage}
 	}
 	userID, err := parseID("user_id", request.GetUserId())
 	if err != nil {
@@ -107,7 +109,7 @@ func ToPosition(position tripdomain.Position) *tripv1.Position {
 
 func PositionFromAdd(request *tripv1.AddPositionRequest) (tripdomain.Position, error) {
 	if request == nil {
-		return tripdomain.Position{}, tripdomain.ValidationError{Field: "request", Message: "must not be empty"}
+		return tripdomain.Position{}, tripdomain.ValidationError{Field: "request", Message: requiredMessage}
 	}
 	tripID, err := parseID("trip_id", request.GetTripId())
 	if err != nil {
@@ -164,7 +166,7 @@ func coordinates(latitude, longitude float64) *tripv1.Coordinates {
 
 func readCoordinates(field string, value *tripv1.Coordinates) (float64, float64, error) {
 	if value == nil {
-		return 0, 0, tripdomain.ValidationError{Field: field, Message: "must not be empty"}
+		return 0, 0, tripdomain.ValidationError{Field: field, Message: requiredMessage}
 	}
 	return value.GetLatitude(), value.GetLongitude(), nil
 }

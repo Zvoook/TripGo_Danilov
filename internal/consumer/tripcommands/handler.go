@@ -18,9 +18,10 @@ import (
 )
 
 const (
-	resultOK        = "ok"
-	resultDuplicate = "duplicate"
-	resultDLQ       = "dlq"
+	resultOK         = "ok"
+	resultDuplicate  = "duplicate"
+	resultDLQ        = "dlq"
+	reasonValidation = "validation"
 )
 
 type creator interface {
@@ -63,17 +64,17 @@ func (h *Handler) Handle(ctx context.Context, record kafka.Record) Outcome {
 	}
 	commandID, err := uuid.Parse(body.CommandID)
 	if err != nil {
-		return Outcome{Result: resultDLQ, Reason: "validation", Cause: tripdomain.ValidationError{Field: "command_id", Message: "must be a UUID"}}
+		return Outcome{Result: resultDLQ, Reason: reasonValidation, Cause: tripdomain.ValidationError{Field: "command_id", Message: "must be a UUID"}}
 	}
 	if body.IssuedAt.IsZero() {
-		return Outcome{Result: resultDLQ, Reason: "validation", Cause: tripdomain.ValidationError{Field: "issued_at", Message: "must not be empty"}}
+		return Outcome{Result: resultDLQ, Reason: reasonValidation, Cause: tripdomain.ValidationError{Field: "issued_at", Message: "must not be empty"}}
 	}
 	if body.StartPoint == nil || body.EndPoint == nil {
-		return Outcome{Result: resultDLQ, Reason: "validation", Cause: tripdomain.ValidationError{Field: "point", Message: "must not be empty"}}
+		return Outcome{Result: resultDLQ, Reason: reasonValidation, Cause: tripdomain.ValidationError{Field: "point", Message: "must not be empty"}}
 	}
 	if body.Price == nil || body.StartPoint.Latitude == nil || body.StartPoint.Longitude == nil ||
 		body.EndPoint.Latitude == nil || body.EndPoint.Longitude == nil {
-		return Outcome{Result: resultDLQ, Reason: "validation", Cause: tripdomain.ErrInvalidRequest}
+		return Outcome{Result: resultDLQ, Reason: reasonValidation, Cause: tripdomain.ErrInvalidRequest}
 	}
 	input := tripdomain.CreateInput{
 		UserID:         parseOrNil(body.UserID),
@@ -117,7 +118,7 @@ func reasonOf(err error) string {
 	var validation tripdomain.ValidationError
 	switch {
 	case errors.As(err, &validation), errors.Is(err, tripdomain.ErrInvalidRequest):
-		return "validation"
+		return reasonValidation
 	case errors.Is(err, tripdomain.ErrDriverBusy):
 		return "driver_busy"
 	default:
