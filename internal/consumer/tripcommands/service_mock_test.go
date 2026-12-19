@@ -55,6 +55,18 @@ func (mr *MockSourceMockRecorder) Commit(arg0, arg1 any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Commit", reflect.TypeOf((*MockSource)(nil).Commit), arg0, arg1)
 }
 
+// Pause mocks base method.
+func (m *MockSource) Pause(arg0 kafka.Record) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Pause", arg0)
+}
+
+// Pause indicates an expected call of Pause.
+func (mr *MockSourceMockRecorder) Pause(arg0 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Pause", reflect.TypeOf((*MockSource)(nil).Pause), arg0)
+}
+
 // Poll mocks base method.
 func (m *MockSource) Poll(arg0 context.Context) ([]kafka.Record, error) {
 	m.ctrl.T.Helper()
@@ -80,6 +92,18 @@ func (m *MockSource) Release() {
 func (mr *MockSourceMockRecorder) Release() *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Release", reflect.TypeOf((*MockSource)(nil).Release))
+}
+
+// Resume mocks base method.
+func (m *MockSource) Resume(arg0 kafka.Record) {
+	m.ctrl.T.Helper()
+	m.ctrl.Call(m, "Resume", arg0)
+}
+
+// Resume indicates an expected call of Resume.
+func (mr *MockSourceMockRecorder) Resume(arg0 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Resume", reflect.TypeOf((*MockSource)(nil).Resume), arg0)
 }
 
 // Rewind mocks base method.

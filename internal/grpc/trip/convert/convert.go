@@ -119,6 +119,9 @@ func PositionFromAdd(request *tripv1.AddPositionRequest) (tripdomain.Position, e
 	if err != nil {
 		return tripdomain.Position{}, err
 	}
+	if err := request.GetRecordedAt().CheckValid(); err != nil {
+		return tripdomain.Position{}, tripdomain.ValidationError{Field: "recorded_at", Message: err.Error()}
+	}
 	return tripdomain.Position{
 		TripID:     tripID,
 		Latitude:   latitude,

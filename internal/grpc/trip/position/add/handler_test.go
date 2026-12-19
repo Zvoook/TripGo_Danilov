@@ -81,3 +81,25 @@ func TestAddPositionMapsUsecaseErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestAddPositionRejectsInvalidTimestamp(t *testing.T) {
+	for _, stamp := range []*timestamppb.Timestamp{
+		nil,
+		{Seconds: 1, Nanos: -1},
+		{Seconds: 1, Nanos: 1_000_000_000},
+		{Seconds: 253402300800},
+	} {
+		t.Run(stamp.String(), func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			handler := add.NewHandler(NewMockPositionSaver(ctrl))
+			_, err := handler.AddPosition(t.Context(), &tripv1.AddPositionRequest{
+				TripId:      "1f0a9c62-4a1c-4f2e-9d33-2a4bb0f0b111",
+				Coordinates: &tripv1.Coordinates{Latitude: 1, Longitude: 2},
+				RecordedAt:  stamp,
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code = %s", status.Code(err))
+			}
+		})
+	}
+}

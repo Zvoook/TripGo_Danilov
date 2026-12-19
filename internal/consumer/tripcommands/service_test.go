@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,7 +53,7 @@ func TestPoisonGoesToDLQAndNextCommandIsProcessed(t *testing.T) {
 	})
 	gomock.InOrder(source.EXPECT().Commit(gomock.Any(), bad).Return(nil), source.EXPECT().Commit(gomock.Any(), good).Return(nil))
 	creator.EXPECT().Execute(gomock.Any(), gomock.Any(), gomock.Any()).Return(tripdomain.Trip{}, nil)
-	if err := s.handlePartitions(t.Context(), []kafka.Record{bad, good}); err != nil {
+	if _, err := s.handleBatch(t.Context(), []kafka.Record{bad, good}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -64,7 +66,18 @@ func TestFailedPartitionIsRewoundBeforeNextPoll(t *testing.T) {
 			defer cancel()
 			first := kafka.Record{Topic: "trip.commands.v1", Partition: 0, Offset: 8, Value: []byte("{")}
 			later := kafka.Record{Topic: first.Topic, Partition: 0, Offset: 9, Value: commandPayload(t, uuid.New(), 1)}
-			source.EXPECT().Poll(ctx).Return([]kafka.Record{first, later}, nil)
+			var mu sync.Mutex
+			paused := false
+			source.EXPECT().Pause(gomock.Any()).Do(func(kafka.Record) { mu.Lock(); paused = true; mu.Unlock() }).AnyTimes()
+			source.EXPECT().Resume(gomock.Any()).Do(func(kafka.Record) { mu.Lock(); paused = false; mu.Unlock() }).AnyTimes()
+			source.EXPECT().Poll(ctx).DoAndReturn(func(context.Context) ([]kafka.Record, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if paused {
+					return nil, nil
+				}
+				return []kafka.Record{first, later}, nil
+			}).AnyTimes()
 			failure := errors.New("broker unavailable")
 			if stage == "dlq" {
 				gomock.InOrder(publisher.EXPECT().Publish(gomock.Any(), gomock.Any()).Return(failure), publisher.EXPECT().Publish(gomock.Any(), gomock.Any()).Return(nil))
@@ -73,12 +86,11 @@ func TestFailedPartitionIsRewoundBeforeNextPoll(t *testing.T) {
 				source.EXPECT().Commit(gomock.Any(), first).Return(failure)
 			}
 			gomock.InOrder(
-				source.EXPECT().Rewind(first), source.EXPECT().Release(),
-				source.EXPECT().Poll(ctx).Return([]kafka.Record{first, later}, nil),
+				source.EXPECT().Rewind(first),
 				source.EXPECT().Commit(gomock.Any(), first).Return(nil),
 				source.EXPECT().Commit(gomock.Any(), later).DoAndReturn(func(context.Context, kafka.Record) error { cancel(); return nil }),
-				source.EXPECT().Release(),
 			)
+			source.EXPECT().Release().AnyTimes()
 			creator.EXPECT().Execute(gomock.Any(), gomock.Any(), gomock.Any()).Return(tripdomain.Trip{}, nil)
 			s.Run(ctx)
 		})
@@ -99,35 +111,7 @@ func TestShutdownFinishesOnlyCurrentMessage(t *testing.T) {
 		return tripdomain.Trip{}, nil
 	})
 	source.EXPECT().Commit(gomock.Any(), first).Return(nil)
-	if err := s.handlePartitions(ctx, []kafka.Record{first, second}); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPartitionsAreIndependentAndOrderedInside(t *testing.T) {
-	s, source, _, creator := testService(t)
-	first, second, other := uuid.New(), uuid.New(), uuid.New()
-	started := make(chan uuid.UUID, 3)
-	release := make(chan struct{})
-	creator.EXPECT().Execute(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id uuid.UUID, _ tripdomain.CreateInput) (tripdomain.Trip, error) {
-		started <- id
-		if id == first {
-			<-release
-		}
-		return tripdomain.Trip{}, nil
-	}).Times(3)
-	source.EXPECT().Commit(gomock.Any(), gomock.Any()).Return(nil).Times(3)
-	records := []kafka.Record{
-		{Partition: 0, Value: commandPayload(t, first, 1)}, {Partition: 0, Offset: 1, Value: commandPayload(t, second, 1)}, {Partition: 1, Value: commandPayload(t, other, 1)},
-	}
-	done := make(chan error, 1)
-	go func() { done <- s.handlePartitions(t.Context(), records) }()
-	a, b := receive(t, started), receive(t, started)
-	close(release)
-	if a == second || b == second || a == b {
-		t.Fatal("partition order violated")
-	}
-	if err := receive(t, done); err != nil {
+	if _, err := s.handleBatch(ctx, []kafka.Record{first, second}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -185,4 +169,65 @@ func TestCurrentMessageHasDeadline(t *testing.T) {
 	if err := s.handleOne(t.Context(), record); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRunReadsNextBatchWhileOtherPartitionIsBlocked(t *testing.T) {
+	s, source, _, creator := testService(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	slowID, firstID, nextID := uuid.New(), uuid.New(), uuid.New()
+	topic := "commands"
+	slow := kafka.Record{Topic: topic, Partition: 0, Value: commandPayload(t, slowID, 1)}
+	first := kafka.Record{Topic: topic, Partition: 1, Value: commandPayload(t, firstID, 1)}
+	next := kafka.Record{Topic: topic, Partition: 1, Offset: 1, Value: commandPayload(t, nextID, 1)}
+	var mu sync.Mutex
+	paused := map[int32]bool{}
+	polled := false
+	nextPolled := false
+	source.EXPECT().Pause(gomock.Any()).Do(func(r kafka.Record) { mu.Lock(); paused[r.Partition] = true; mu.Unlock() }).AnyTimes()
+	source.EXPECT().Resume(gomock.Any()).Do(func(r kafka.Record) { mu.Lock(); paused[r.Partition] = false; mu.Unlock() }).AnyTimes()
+	source.EXPECT().Poll(ctx).DoAndReturn(func(context.Context) ([]kafka.Record, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !polled {
+			polled = true
+			return []kafka.Record{slow, first}, nil
+		}
+		if !paused[1] && !nextPolled {
+			nextPolled = true
+			return []kafka.Record{next}, nil
+		}
+		return nil, nil
+	}).AnyTimes()
+	source.EXPECT().Release().AnyTimes()
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unlock()
+	slowStarted := make(chan struct{})
+	nextProcessed := make(chan struct{})
+	creator.EXPECT().Execute(gomock.Any(), gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, id uuid.UUID, _ tripdomain.CreateInput) (tripdomain.Trip, error) {
+		if id == slowID {
+			close(slowStarted)
+			<-release
+		}
+		if id == nextID {
+			close(nextProcessed)
+		}
+		return tripdomain.Trip{}, nil
+	}).Times(3)
+	var commits atomic.Int32
+	source.EXPECT().Commit(gomock.Any(), gomock.Any()).DoAndReturn(func(context.Context, kafka.Record) error {
+		if commits.Add(1) == 3 {
+			cancel()
+		}
+		return nil
+	}).Times(3)
+	done := make(chan struct{})
+	go func() { s.Run(ctx); close(done) }()
+	receive(t, slowStarted)
+	receive(t, nextProcessed)
+	// The second batch from partition 1 completed before releasing partition 0.
+	unlock()
+	receive(t, done)
 }

@@ -93,3 +93,23 @@ func TestListPositionsMapsUsecaseErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestListPositionsRejectsInvalidTimeFilters(t *testing.T) {
+	for _, field := range []string{"from", "to"} {
+		t.Run(field, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			handler := list.NewHandler(NewMockPositionLister(ctrl))
+			request := &tripv1.ListPositionsRequest{TripId: uuid.NewString()}
+			invalid := &timestamppb.Timestamp{Seconds: 1, Nanos: -1}
+			if field == "from" {
+				request.From = invalid
+			} else {
+				request.To = invalid
+			}
+			_, err := handler.ListPositions(t.Context(), request)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code = %s", status.Code(err))
+			}
+		})
+	}
+}

@@ -236,8 +236,12 @@ func newApp(
 	}
 	cleanup = append(cleanup, group.Close)
 	if _, err := meter.Int64ObservableGauge("tripgo.consumer.lag", metric.WithUnit("{message}"),
-		metric.WithInt64Callback(func(_ context.Context, observer metric.Int64Observer) error {
-			observer.Observe(group.Lag())
+		metric.WithInt64Callback(func(ctx context.Context, observer metric.Int64Observer) error {
+			lag, err := group.Lag(ctx)
+			if err != nil {
+				return err
+			}
+			observer.Observe(lag)
 			return nil
 		})); err != nil {
 		return nil, err

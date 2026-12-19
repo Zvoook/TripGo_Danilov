@@ -6,7 +6,6 @@ import (
 	"context"
 	"log/slog"
 	"strconv"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -23,6 +22,8 @@ type source interface {
 	Poll(context.Context) ([]kafka.Record, error)
 	Commit(context.Context, kafka.Record) error
 	Rewind(kafka.Record)
+	Pause(kafka.Record)
+	Resume(kafka.Record)
 	Release()
 }
 
@@ -96,11 +97,10 @@ func (s *Service) Run(ctx context.Context) {
 			}
 			continue
 		}
-		if err := s.handlePartitions(ctx, records); err != nil {
-			// Сбойная партиция уже возвращена к необработанному сообщению.
-			// Пауза нужна при недоступности DLQ или коммита, а не для ретрая usecase.
+		if err := s.handleRound(ctx, records); err != nil {
+			// Обработчики завершены; ошибка чтения не меняет оффсеты.
 			s.source.Release()
-			s.logger.ErrorContext(ctx, "command partition stalled", "error", err)
+			s.logger.ErrorContext(ctx, "poll commands failed", "error", err)
 			if !sleep(ctx, s.retryWait) {
 				return
 			}
@@ -110,47 +110,84 @@ func (s *Service) Run(ctx context.Context) {
 	}
 }
 
-func (s *Service) handlePartitions(ctx context.Context, records []kafka.Record) error {
-	groups := map[int32][]kafka.Record{}
-	order := make([]int32, 0)
-	for _, record := range records {
-		if _, ok := groups[record.Partition]; !ok {
-			order = append(order, record.Partition)
-		}
-		groups[record.Partition] = append(groups[record.Partition], record)
+// Пока исходные партиции заняты, Poll продолжает подавать работу свободным.
+// Размер poll ограничен; у партиции одновременно только один batch.
+func (s *Service) handleRound(ctx context.Context, records []kafka.Record) error {
+	active := make(map[int32]kafka.Record)
+	initial := make(map[int32]bool)
+	type result struct {
+		partition int32
+		failed    *kafka.Record
+		err       error
 	}
-	var wg sync.WaitGroup
-	errs := make(chan error, len(order))
-	failed := make(chan kafka.Record, len(order))
-	for _, partition := range order {
-		wg.Add(1)
-		go func(batch []kafka.Record) {
-			defer wg.Done()
-			for _, record := range batch {
-				if ctx.Err() != nil {
-					return
+	done := make(chan result)
+	launch := func(records []kafka.Record) {
+		groups := make(map[int32][]kafka.Record)
+		for _, record := range records {
+			groups[record.Partition] = append(groups[record.Partition], record)
+		}
+		for partition, batch := range groups {
+			s.source.Pause(batch[0])
+			active[partition] = batch[0]
+			go func() {
+				failed, err := s.handleBatch(ctx, batch)
+				if err != nil {
+					sleep(ctx, s.retryWait)
 				}
-				if err := s.handleOne(ctx, record); err != nil {
-					failed <- record
-					errs <- err
-					return
-				}
+				done <- result{partition: partition, failed: failed, err: err}
+			}()
+		}
+	}
+	launch(records)
+	for partition := range active {
+		initial[partition] = true
+	}
+	finish := func(result result) {
+		partition := result.partition
+		if result.failed != nil {
+			s.source.Rewind(*result.failed)
+			s.logger.ErrorContext(ctx, "command partition stalled", "error", result.err)
+		}
+		s.source.Resume(active[partition])
+		delete(active, partition)
+		delete(initial, partition)
+	}
+	var pollErr error
+	for len(initial) > 0 && ctx.Err() == nil {
+		select {
+		case completed := <-done:
+			finish(completed)
+		default:
+			next, err := s.source.Poll(ctx)
+			if err != nil {
+				pollErr = err
+				break
 			}
-		}(groups[partition])
-	}
-	wg.Wait()
-	close(failed)
-	// SetOffsets нельзя вызывать параллельно с коммитом другой партиции.
-	for record := range failed {
-		s.source.Rewind(record)
-	}
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			return err
+			if ctx.Err() == nil {
+				launch(next)
+			}
+		}
+		if pollErr != nil {
+			break
 		}
 	}
-	return nil
+	// Перед AllowRebalance дожидаемся всех уже запущенных обработчиков.
+	for len(active) > 0 {
+		finish(<-done)
+	}
+	return pollErr
+}
+
+func (s *Service) handleBatch(ctx context.Context, records []kafka.Record) (*kafka.Record, error) {
+	for _, record := range records {
+		if ctx.Err() != nil {
+			break
+		}
+		if err := s.handleOne(ctx, record); err != nil {
+			return &record, err
+		}
+	}
+	return nil, nil
 }
 
 func (s *Service) handleOne(ctx context.Context, record kafka.Record) error {

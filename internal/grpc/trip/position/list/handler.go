@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	tripdomain "github.com/Zvoook/TripGo_Danilov/internal/domain/trip"
 	tripv1 "github.com/Zvoook/TripGo_Danilov/internal/generated/trip/v1"
 	"github.com/Zvoook/TripGo_Danilov/internal/grpc/domainerror"
@@ -24,6 +26,13 @@ func (h *Handler) ListPositions(ctx context.Context, request *tripv1.ListPositio
 	}
 	if request.GetLimit() < 0 {
 		return nil, domainerror.ToGRPC(tripdomain.ValidationError{Field: "limit", Message: "must be nonnegative"})
+	}
+	for field, stamp := range map[string]*timestamppb.Timestamp{"from": request.GetFrom(), "to": request.GetTo()} {
+		if stamp != nil {
+			if err := stamp.CheckValid(); err != nil {
+				return nil, domainerror.ToGRPC(tripdomain.ValidationError{Field: field, Message: err.Error()})
+			}
+		}
 	}
 	tripID, err := convert.ParseTripID(request.GetTripId())
 	if err != nil {

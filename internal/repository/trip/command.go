@@ -15,9 +15,14 @@ func (r *Repository) CommandExists(ctx context.Context, commandID uuid.UUID) (bo
 	queryCtx, cancel := context.WithTimeout(ctx, r.queryTimeout)
 	defer cancel()
 
+	// Блокировка живёт до конца транзакции и сериализует одинаковый command_id.
+	executor := postgres.ExecutorFromContext(queryCtx, r.pool)
+	if _, err := executor.Exec(queryCtx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", commandID.String()); err != nil {
+		return false, fmt.Errorf("lock command: %w", err)
+	}
+
 	const query = `SELECT EXISTS(SELECT 1 FROM processed_commands WHERE command_id = $1)`
 	var exists bool
-	executor := postgres.ExecutorFromContext(queryCtx, r.pool)
 	if err := executor.QueryRow(queryCtx, query, commandID).Scan(&exists); err != nil {
 		return false, fmt.Errorf("lookup processed command: %w", err)
 	}
