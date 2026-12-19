@@ -1,54 +1,85 @@
 package push
 
 import (
-	"errors"
+	"context"
 	"net"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/sdk/metric"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pushv1 "github.com/Zvoook/TripGo_Danilov/internal/generated/push/v1"
 )
 
-func TestHTTPErrorPreservesStatus(t *testing.T) {
-	for _, status := range []int{400, 503} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
-			defer server.Close()
-			client := New(server.URL, time.Second)
-			defer client.CloseIdleConnections()
+type pushStub struct {
+	pushv1.UnimplementedPushServiceServer
+	code codes.Code
+	wait time.Duration
+}
+
+func (s pushStub) SendPush(ctx context.Context, _ *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+	if s.wait > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		case <-time.After(s.wait):
+		}
+	}
+	if s.code != codes.OK {
+		return nil, status.Error(s.code, "push rejected")
+	}
+	return &pushv1.SendPushResponse{MessageId: "ok"}, nil
+}
+
+func TestRequestPositionDistinguishesStatusCodes(t *testing.T) {
+	for _, code := range []codes.Code{codes.OK, codes.Unavailable, codes.ResourceExhausted} {
+		t.Run(code.String(), func(t *testing.T) {
+			client := newTestClient(t, pushStub{code: code}, time.Second)
 			err := client.RequestPosition(t.Context(), uuid.New(), uuid.New())
-			var responseError *HTTPError
-			if !errors.As(err, &responseError) || responseError.StatusCode != status {
-				t.Fatalf("error = %v, want HTTP %d", err, status)
+			if code == codes.OK {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), code.String()) {
+				t.Fatalf("error = %v, want %s", err, code)
 			}
 		})
 	}
 }
 
-func TestAcceptedBodyAllowsConnectionReuse(t *testing.T) {
-	var connections atomic.Int64
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"status":"accepted"}`))
-	}))
-	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
-		if state == http.StateNew {
-			connections.Add(1)
-		}
+func TestRequestPositionTimeout(t *testing.T) {
+	client := newTestClient(t, pushStub{wait: time.Second}, 20*time.Millisecond)
+	err := client.RequestPosition(t.Context(), uuid.New(), uuid.New())
+	if err == nil || !strings.Contains(err.Error(), codes.DeadlineExceeded.String()) {
+		t.Fatalf("error = %v, want deadline exceeded", err)
 	}
-	server.Start()
-	defer server.Close()
-	client := New(server.URL, time.Second)
-	defer client.CloseIdleConnections()
-	for range 2 {
-		if err := client.RequestPosition(t.Context(), uuid.New(), uuid.New()); err != nil {
-			t.Fatal(err)
-		}
+}
+
+func newTestClient(t *testing.T, stub pushv1.PushServiceServer, timeout time.Duration) *Client {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if connections.Load() != 1 {
-		t.Fatalf("opened %d connections for two accepted requests", connections.Load())
+	server := grpc.NewServer()
+	pushv1.RegisterPushServiceServer(server, stub)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+
+	reader := metric.NewManualReader()
+	meter := metric.NewMeterProvider(metric.WithReader(reader)).Meter("test")
+	client, err := New(listener.Addr().String(), timeout, meter, sdktrace.NewTracerProvider())
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = client.Close() })
+	return client
 }

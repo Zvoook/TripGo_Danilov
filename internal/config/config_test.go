@@ -1,6 +1,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,8 +14,10 @@ const (
 	databaseMinEnv           = "DATABASE_MIN_CONNS"
 	databaseURLEnv           = "DATABASE_URL"
 	testDatabaseURL          = "postgres://localhost/tripgo"
-	pushHTTPURLEnv           = "PUSH_HTTP_URL"
-	testPushHTTPURL          = "http://localhost:23809"
+	pushGRPCAddrEnv          = "PUSH_GRPC_ADDR"
+	testPushGRPC             = "localhost:9095"
+	brokerBrokers            = "BROKER_BROKERS"
+	testBrokers              = "localhost:19092"
 )
 
 func cleanConfigEnv(t *testing.T) {
@@ -25,11 +28,14 @@ func cleanConfigEnv(t *testing.T) {
 		"DATABASE_CONNECT_TIMEOUT", "DATABASE_QUERY_TIMEOUT", "OPERATION_TIMEOUT",
 		"HTTP_READ_HEADER_TIMEOUT", "HTTP_READ_TIMEOUT", "HTTP_WRITE_TIMEOUT", "HTTP_IDLE_TIMEOUT",
 		"POSITION_CHECK_INTERVAL", "POSITION_STALE_AFTER", "POSITION_WORKERS", "POSITION_QUEUE_SIZE", positionScanBatchSizeEnv, "PUSH_REQUEST_TIMEOUT",
+		"GRPC_ADDR", pushGRPCAddrEnv, brokerBrokers, "BROKER_TIMEOUT",
+		"TRIP_EVENTS_TOPIC", "TRIP_COMMANDS_TOPIC", "TRIP_COMMANDS_DLQ_TOPIC", "CONSUMER_GROUP",
 	} {
 		t.Setenv(name, "")
 	}
 	t.Setenv(databaseURLEnv, testDatabaseURL)
-	t.Setenv(pushHTTPURLEnv, testPushHTTPURL)
+	t.Setenv(pushGRPCAddrEnv, testPushGRPC)
+	t.Setenv(brokerBrokers, testBrokers)
 }
 
 func TestLoadDefaults(t *testing.T) {
@@ -46,11 +52,18 @@ func TestLoadDefaults(t *testing.T) {
 		HTTPReadHeaderTimeout: 5 * time.Second, HTTPReadTimeout: 10 * time.Second,
 		HTTPWriteTimeout: 15 * time.Second, HTTPIdleTimeout: 60 * time.Second,
 		PositionCheckInterval: 30 * time.Second, PositionStaleAfter: time.Minute,
-		PositionWorkers: 4, PositionQueueSize: 100, PushHTTPURL: testPushHTTPURL,
+		PositionWorkers: 4, PositionQueueSize: 100, PushGRPCAddr: testPushGRPC,
 		PositionScanBatchSize: 100,
 		PushRequestTimeout:    time.Second,
+		GRPCAddr:              ":9091",
+		BrokerBrokers:         []string{testBrokers},
+		BrokerTimeout:         5 * time.Second,
+		TripEventsTopic:       "trip.events.v1",
+		TripCommandsTopic:     "trip.commands.v1",
+		TripCommandsDLQTopic:  "trip.commands.v1.dlq",
+		ConsumerGroup:         "trip-service",
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
@@ -58,7 +71,10 @@ func TestLoadDefaults(t *testing.T) {
 func TestLoadInvalidSettings(t *testing.T) {
 	for _, tt := range []struct{ name, value string }{
 		{databaseURLEnv, ""},
-		{pushHTTPURLEnv, ""},
+		{pushGRPCAddrEnv, ""},
+		{brokerBrokers, ""},
+		{brokerBrokers, "localhost:1,,localhost:2"},
+		{"BROKER_TIMEOUT", "0s"},
 		{positionScanBatchSizeEnv, "0"},
 		{positionScanBatchSizeEnv, "-1"},
 		{positionScanBatchSizeEnv, "invalid"},

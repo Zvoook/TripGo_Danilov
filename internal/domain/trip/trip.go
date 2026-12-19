@@ -27,6 +27,7 @@ type Trip struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	FinishedAt     *time.Time
+	LastPositionAt *time.Time
 }
 
 func (t *Trip) Finish(at time.Time) error {

@@ -22,5 +22,6 @@ func ToAPITrip(value tripdomain.Trip) generated.Trip {
 			Latitude:  value.EndLatitude,
 			Longitude: value.EndLongitude,
 		},
+		LastPositionAt: value.LastPositionAt,
 	}
 }

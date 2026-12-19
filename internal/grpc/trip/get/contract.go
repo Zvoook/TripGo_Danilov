@@ -1,0 +1,14 @@
+//go:generate go tool mockgen -source=contract.go -destination=mocks_test.go -package=get_test -mock_names=tripGetter=MockTripGetter
+package get
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+
+	tripdomain "github.com/Zvoook/TripGo_Danilov/internal/domain/trip"
+)
+
+type tripGetter interface {
+	Get(ctx context.Context, tripID uuid.UUID) (tripdomain.Trip, error)
+}
